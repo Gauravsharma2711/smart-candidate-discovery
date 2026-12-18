@@ -1,243 +1,99 @@
-# Redrob Hackathon — Candidate Ranking & Retrieval System
+<img src="docs/cover.svg" width="100%" alt="Smart Candidate Discovery — Redrob AI Hackathon">
 
-An intelligent, two-stage recruitment screening system designed to retrieve, rank, and generate factual justification summaries for the top 100 candidates matching a specific Job Description (JD).
+**Smart Candidate Discovery** searches 100,000 profiles for a [Senior AI Engineer role](data/job_description.md) at Redrob. It retrieves likely matches with FAISS, filters the pool using the role’s requirements and writes a ranked CSV with a short explanation for each candidate.
 
-The pipeline runs semantic search via a local HuggingFace embedding model (`BAAI/bge-base-en-v1.5`) over an HNSW search graph, filters out honeypot and unqualified profiles, scores candidates on composite factors (semantic relevance, career history, availability), and outputs a formatted submission ranking.
+[Open the Streamlit demo](https://smart-candidate-discovery.streamlit.app/) · [Inspect the sample CSV](test_submission.csv) · [Run locally](#run-locally) · [Read the ranker](rank.py)
 
-🔗 **Live Demo:** [smart-candidate-discovery.streamlit.app](https://smart-candidate-discovery.streamlit.app/)
+## Follow a search
 
----
+In the demo, choose **Test Sample**, keep the supplied job description and select **Find Candidates**. Compare each explanation with its score or download the shortlist as a CSV. The sample contains 50 profiles and doesn’t need the full dataset.
 
-## 🏗️ Architecture & Pipeline Stages
+These counts come from running [the CLI](rank.py) with the supplied job description and both bundled indexes.
 
-The project is structured into two main phases:
+| Stage | Sample | Full |
+| --- | ---: | ---: |
+| Indexed profiles | 50 | 100,000 |
+| Neighbors requested | 50 | 3,000 |
+| Profiles matched to metadata | 50 | 2,338 |
+| After validity and anomaly checks | 35 | 1,872 |
+| After role-specific filters | 24 | 1,392 |
+| Rows exported | **24** | **100** |
 
-1. **Offline Precomputation** *(not time-constrained)* — prepares the search index and flattens all profile-derived signals.
-2. **Online Candidate Ranking** (`rank.py`) — runs inside the evaluation sandbox to retrieve, filter, score, and rank candidates under strict compute constraints.
+The full run passed the CSV checks for rank order, unique candidate IDs and score bounds. These counts describe one run. Measuring relevance would require independently judged matches.
 
-```mermaid
-flowchart TD
+## How the ranking works
 
-    A[("100,000<br/>Candidate Profiles")]
+1. **Index once.** The [precompute scripts](precompute) validate profiles, derive career and activity signals, and turn each profile into a short narrative. BGE encodes the narratives into 768-dimensional vectors. FAISS stores them in an HNSW index.
+2. **Retrieve for each search.** The CLI encodes the job description on CPU using `BAAI/bge-base-en-v1.5`. It requests up to 3,000 neighbors and joins their IDs to the Parquet metadata.
+3. **Filter and score.** The ranker removes invalid, anomalous and disqualified profiles. It combines three signals, adjusts for factors such as notice period and recent activity, then clips the score to the range 0–1.
+4. **Explain and export.** [Rule-based templates](rank.py) turn profile fields into short explanations. Each row contains `candidate_id`, `rank`, `score` and `reasoning`.
 
-    A ==> B{{"Data Validation"}}
+| Base weight | Input | Source |
+| ---: | --- | --- |
+| 45% | Raw FAISS search value | [Embedding and indexing](precompute/04_embed_and_index.py) |
+| 35% | Career score divided by 100 | [Experience and skills](precompute/02_feature_engineering.py) |
+| 20% | Behavioral score divided by 100 | [Activity and availability](precompute/02_feature_engineering.py) |
 
-    B --> C["Check Profile Details"]
-    B --> D["Detect Suspicious Data"]
+> **Scoring caveat.** Both bundled indexes return squared L2 distances. Smaller values mean closer matches, but the CLI and Streamlit app currently add this value with a positive weight. Within the retrieved pool, that can reward a more distant profile. Treat the ordering as experimental. The score is not a probability of success.
 
-    C --> E
-    D --> E
+The query and filters are tailored to the Redrob brief. Changing the job text alone leaves the original role preferences in place. The demo also searches a smaller pool than the CLI in full mode (300 neighbors versus 3,000), so their shortlists can differ.
 
-    E(["Understand Each Candidate"])
+## Run locally
 
-    E --> F[/"Skills & Experience"/]
-    E --> G[/"Activity & Availability"/]
-    E --> H[/"Eligibility"/]
+Use **Python 3.11** and **Git LFS**. The repository includes prebuilt indexes, ID maps and metadata. The first uncached search downloads the BGE model from Hugging Face.
 
-    F --> I
-    G --> I
-    H --> I
-
-    I(["Build Candidate Summaries"])
-
-    I ==> J{{"AI Embedding Model"}}
-    I --> K[("Candidate Details<br/>and Scores")]
-
-    J --> L[("Vector Database<br/>FAISS")]
-
-    M[/"Job Description"/]
-    M --> N{{"Understand Job Requirements"}}
-
-    L ==> O
-    N ==> O
-
-    O(("Semantic<br/>Search"))
-
-    O ==> P(["3,000 Potential Matches"])
-
-    P --> Q{"Eligible?"}
-    K --> Q
-
-    Q -->|"No"| R(["Excluded"])
-    Q ==>|"Yes"| S{{"Smart Ranking"}}
-
-    S --> T(("45%<br/>Relevance"))
-    S --> U(("35%<br/>Experience"))
-    S --> V(("20%<br/>Behaviour"))
-
-    T --> W
-    U --> W
-    V --> W
-
-    W(["Calculate Final Score"])
-
-    W --> X[/"Adjust for Location,<br/>Availability & Notice Period"/]
-
-    X ==> Y(("TOP<br/>100"))
-
-    Y --> Z["Explain Each Match"]
-
-    Z ==> AA[("Final Shortlist<br/>Rank · Score · Reason")]
-
-    classDef source fill:#DBEAFE,stroke:#2563EB,color:#172554,stroke-width:3px
-    classDef intelligent fill:#EDE9FE,stroke:#7C3AED,color:#4C1D95,stroke-width:2px
-    classDef neutral fill:#F8FAFC,stroke:#94A3B8,color:#334155,stroke-width:1.5px
-    classDef database fill:#CCFBF1,stroke:#0D9488,color:#134E4A,stroke-width:2px
-    classDef search fill:#2563EB,stroke:#1E40AF,color:#FFFFFF,stroke-width:3px
-    classDef highlight fill:#FEF3C7,stroke:#F59E0B,color:#78350F,stroke-width:2px
-    classDef reject fill:#FEE2E2,stroke:#EF4444,color:#991B1B,stroke-width:2px
-    classDef result fill:#059669,stroke:#047857,color:#FFFFFF,stroke-width:4px
-    classDef final fill:#0F172A,stroke:#0F172A,color:#FFFFFF,stroke-width:3px
-
-    class A,M source
-    class B,E,I,J,N,S intelligent
-    class C,D,F,G,H,X,Z neutral
-    class K,L database
-    class O,P search
-    class Q,T,U,V,W highlight
-    class R reject
-    class Y result
-    class AA final
-
-```
-
----
-
-## 📂 Module & File Breakdown
-
-### Root Files
-
-| File | Purpose |
-|---|---|
-| [`rank.py`](rank.py) | Main entry point for evaluation. Embeds the job description, queries the FAISS index for the top 3,000 matches, filters out invalid/honeypot/disqualified profiles, scores the remaining pool, generates rank-consistent reasoning, validates constraints, and writes the final 100 rows to `submission.csv`. |
-| [`requirements.txt`](requirements.txt) | Exact pinned dependencies (PyTorch, FAISS-CPU, Sentence-Transformers, Pandas, etc.). |
-
-### Precomputation Module (`precompute/`)
-
-| File | Purpose |
-|---|---|
-| [`01_parse_and_validate.py`](precompute/01_parse_and_validate.py) | Validates candidate structure, detects honeypot profiles (impossible start dates, negative active times, salary mismatches), outputs a validated JSONL dataset. |
-| [`02_feature_engineering.py`](precompute/02_feature_engineering.py) | Pre-calculates `career_score` (JD/skill match) and `behavioral_score` (login recency, notice period, responsiveness); flags disqualifications (consulting background, lack of tech experience, junior status, high salary expectations). |
-| [`03_build_narratives.py`](precompute/03_build_narratives.py) | Aggregates structured profile fields into a natural-language "narrative" block per candidate (kept under the model's 512-token limit) for better embedding quality. |
-| [`04_embed_and_index.py`](precompute/04_embed_and_index.py) | Loads `BAAI/bge-base-en-v1.5`, generates normalized embeddings from narratives, builds a FAISS HNSW flat index for fast search. |
-| [`05_build_metadata.py`](precompute/05_build_metadata.py) | Flattens all precomputed career/behavioral metrics and signals into a unified Parquet metadata table. |
-
-### Demo / Sandbox Module (`sandbox/`)
-
-| File | Purpose |
-|---|---|
-| [`sandbox/app.py`](sandbox/app.py) | Interactive Streamlit interface for recruiters to test job descriptions against sample candidate pools, visualizing match scores and generated reasoning. Live deployment: [smart-candidate-discovery.streamlit.app](https://smart-candidate-discovery.streamlit.app/). |
-
----
-
-## ⚙️ Installation & Setup
-
-### Prerequisites
-
-- **Python:** `3.9`–`3.11` (required for compatibility with `faiss-cpu==1.8.0` and `torch==2.2.2`)
-- **OS:** Windows, macOS, or Linux
-
-### Setup Steps
-
-**1. Clone & navigate to the repository**
-```bash
-git clone https://github.com/Gauravsharma2711/redrob-hackathon.git
-cd redrob-hackathon
-```
-
-**2. Create and activate a virtual environment**
-
-Windows (PowerShell):
-```powershell
+```sh
+git clone https://github.com/Gauravsharma2711/smart-candidate-discovery.git
+cd smart-candidate-discovery
+git lfs install --local
+git lfs pull
 python -m venv venv
-.\venv\Scripts\Activate.ps1
 ```
 
-Linux / macOS:
-```bash
-python3 -m venv venv
-source venv/bin/activate
+Activate the environment with `source venv/bin/activate` on macOS or Linux, or `.\venv\Scripts\Activate.ps1` in PowerShell. Then install the [dependencies](requirements.txt) with the transformer versions used for the runs above.
+
+```sh
+python -m pip install -r requirements.txt "transformers==4.41.2" "huggingface-hub==0.36.2"
+python rank.py --mode test --out sample-results.csv
 ```
 
-**3. Install dependencies**
-```bash
-pip install -r requirements.txt
+For the interactive app, start Streamlit from the repository root.
+
+```sh
+python -m streamlit run sandbox/app.py
 ```
 
-**4. Verify data files are in place**
+For the full index, run the following command.
 
-Ensure the following exist under `data/`:
-- `data/candidates.jsonl` — full candidate dataset
-- `data/sample_candidates.json` — test/sample dataset
-- `data/job_description.md` — job description
+```sh
+python rank.py --mode full --jd data/job_description.md --out full-results.csv
+```
 
----
+Use a fresh `--out` path for each run. Both modes default to `submission.csv`, and the checked-in copy contains 24 sample rows. The 100-row validator runs only when exactly 100 rows are available.
 
-## 🏃 Running & Usage
+<details>
+<summary><strong>Rebuild the sample index from raw profiles</strong></summary>
 
-Two ways to run, depending on whether you're sanity-checking the pipeline or producing the real submission.
+Run these scripts in order from the repository root. They regenerate the sample files under [artifacts](artifacts), replacing the bundled sample index, ID map and metadata.
 
-### 1. Test Mode — quick sandbox verification
-
-Runs the full pipeline on a lightweight 50-candidate sample. Useful for verifying code logic without heavy computation.
-
-```bash
-# 1.1 — Parse structure and detect honeypots on the sample
+```sh
 python precompute/01_parse_and_validate.py --mode test
-
-# 1.2 — Compute career and behavioral signals for the sample
 python precompute/02_feature_engineering.py --mode test
-
-# 1.3 — Assemble sample candidate text narratives
 python precompute/03_build_narratives.py --mode test
-
-# 1.4 — Encode narratives and build the sample FAISS HNSW index
 python precompute/04_embed_and_index.py --mode test
-
-# 1.5 — Build the sample Parquet metadata table
 python precompute/05_build_metadata.py --mode test
-
-# 1.6 — Run the ranker and generate/validate the final CSV
-python rank.py --mode test
+python rank.py --mode test --out rebuilt-sample.csv
 ```
 
-### 2. Full Mode — all 100,000 candidates
+The sample input is [data/sample_candidates.json](data/sample_candidates.json). A full rebuild requires the separate, uncompressed `data/candidates.jsonl` file and `--mode full` on each command. The raw full dataset is excluded from Git. Running a search against the bundled full index does not require it.
 
-Processes the complete dataset. Generating the full embedding index (step 2.4) takes roughly **~10 minutes on a GPU** (e.g. Kaggle T4) or **~40 minutes on an 8-core CPU**.
+</details>
 
-```bash
-# 2.1 — Parse and validate all 100K profiles
-python precompute/01_parse_and_validate.py --mode full
+<details>
+<summary><strong>Troubleshooting</strong></summary>
 
-# 2.2 — Run complete feature engineering & disqualifiers
-python precompute/02_feature_engineering.py --mode full
+- **FAISS cannot read the index.** Run `git lfs ls-files` and `git lfs pull` from the repository root. A small text pointer in place of a `.faiss` file means the index has yet to download.
+- **Windows cannot print a Unicode character.** Set `$env:PYTHONUTF8 = "1"` in PowerShell before running the CLI.
+- **A different candidates file has no effect.** The ranker reads the files in `--artifacts`. Passing `--candidates` alone does not rebuild them.
 
-# 2.3 — Build narratives for all profiles
-python precompute/03_build_narratives.py --mode full
-
-# 2.4 — Generate embeddings & build the main FAISS search graph
-#       (tip: use a GPU-enabled environment for this step if possible)
-python precompute/04_embed_and_index.py --mode full
-
-# 2.5 — Compile the unified candidate metadata Parquet file
-python precompute/05_build_metadata.py --mode full
-
-# 2.6 — Run the online ranker to retrieve, score, write, and validate the submission
-python rank.py --mode full
-```
-
-> **Note:** The final validator runs automatically inside `rank.py` (Stage 6), checking row count, monotonicity, rank order, and score range boundaries.
-
----
-
-## ⚖️ Compliance
-
-`rank.py` is explicitly built to satisfy the evaluation sandbox's compute constraints:
-
-| Constraint | Status | Verification |
-|---|---|---|
-| **CPU-only** | ✅ Compliant | `SentenceTransformer(MODEL_NAME, device="cpu")` is loaded explicitly on `"cpu"`. |
-| **≤ 5 min wall-clock** | ✅ Compliant | FAISS HNSW search retrieves the top 3,000 candidates in ~100ms; filtering, scoring, and writing the CSV takes under 3 seconds total. |
-| **≤ 16 GB RAM** | ✅ Compliant | Index and metadata are compressed; peak memory footprint is ~1.2 GB (FAISS index + loaded Parquet + model weights). |
-| **No hosted LLM APIs** | ✅ Compliant | All reasoning is generated by a rule-based template script using factual candidate details — no external API calls. |
-| **No network calls** | ✅ Compliant | No active requests are sent during ranking. **Note:** `BAAI/bge-base-en-v1.5` weights must be pre-downloaded into the local HuggingFace cache (`~/.cache/huggingface/hub/`) before running. |
+</details>
