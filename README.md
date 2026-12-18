@@ -1,14 +1,119 @@
 <img src="docs/cover.svg" width="100%" alt="Smart Candidate Discovery — Redrob AI Hackathon">
 
-**Smart Candidate Discovery** searches 100,000 profiles for a [Senior AI Engineer role](data/job_description.md) at Redrob. It retrieves likely matches with FAISS, filters the pool using the role’s requirements and writes a ranked CSV with a short explanation for each candidate.
+# Smart Candidate Discovery
 
-[Open the Streamlit demo](https://smart-candidate-discovery.streamlit.app/) · [Inspect the sample CSV](test_submission.csv) · [Run locally](#run-locally) · [Read the ranker](rank.py)
+Search 100,000 profiles for Redrob’s [Senior AI Engineer role](data/job_description.md) and export a shortlist with a score and an explanation for each match.
 
-## Follow a search
+[Open the demo](https://smart-candidate-discovery.streamlit.app/) · [Architecture](#architecture) · [Installation and setup](#installation-and-setup) · [File guide](#file-guide) · [Sample output](test_submission.csv)
 
-In the demo, choose **Test Sample**, keep the supplied job description and select **Find Candidates**. Compare each explanation with its score or download the shortlist as a CSV. The sample contains 50 profiles and doesn’t need the full dataset.
+## Architecture
 
-These counts come from running [the CLI](rank.py) with the supplied job description and both bundled indexes.
+The system does the expensive work once. It prepares a searchable index of candidate profiles and a separate table of facts about each person. At search time, it encodes the job description, retrieves nearby profiles and uses those facts to filter, rank and explain the matches.
+
+The diagram follows the full command-line run. **3,000** is the number of neighbors requested from FAISS. **100** is the maximum number of rows in the final shortlist.
+
+```mermaid
+flowchart TD
+    A[("100,000<br/>Candidate Profiles")]
+    A ==> B{{"Data Validation"}}
+    B --> C["Check Profile Details"]
+    B --> D["Detect Suspicious Data"]
+    C --> E
+    D --> E
+
+    E(["Understand Each Candidate"])
+    E --> F[/"Skills & Experience"/]
+    E --> G[/"Activity & Availability"/]
+    E --> H[/"Eligibility"/]
+    F --> I
+    G --> I
+    H --> I
+
+    I(["Build Candidate Summaries"])
+    I ==> J{{"AI Embedding Model"}}
+    I --> K[("Candidate Details<br/>and Scores")]
+    J --> L[("Vector Database<br/>FAISS")]
+
+    M[/"Job Description"/]
+    M --> N{{"Understand Job Requirements"}}
+    L ==> O
+    N ==> O
+    O(("Semantic<br/>Search"))
+    O ==> P(["3,000 Potential Matches"])
+
+    P --> Q{"Eligible?"}
+    K --> Q
+    Q -->|"No"| R(["Excluded"])
+    Q ==>|"Yes"| S{{"Smart Ranking"}}
+
+    S --> T(("45%<br/>Relevance"))
+    S --> U(("35%<br/>Experience"))
+    S --> V(("20%<br/>Behaviour"))
+    T --> W
+    U --> W
+    V --> W
+
+    W(["Calculate Final Score"])
+    W --> X[/"Adjust for Location,<br/>Availability & Notice Period"/]
+    X ==> Y(("TOP<br/>100"))
+    Y --> Z["Explain Each Match"]
+    Z ==> AA[("Final Shortlist<br/>Rank · Score · Reason")]
+
+    classDef source fill:#DBEAFE,stroke:#2563EB,color:#172554,stroke-width:3px
+    classDef intelligent fill:#EDE9FE,stroke:#7C3AED,color:#4C1D95,stroke-width:2px
+    classDef neutral fill:#F8FAFC,stroke:#94A3B8,color:#334155,stroke-width:1.5px
+    classDef database fill:#CCFBF1,stroke:#0D9488,color:#134E4A,stroke-width:2px
+    classDef search fill:#2563EB,stroke:#1E40AF,color:#FFFFFF,stroke-width:3px
+    classDef highlight fill:#FEF3C7,stroke:#F59E0B,color:#78350F,stroke-width:2px
+    classDef reject fill:#FEE2E2,stroke:#EF4444,color:#991B1B,stroke-width:2px
+    classDef result fill:#059669,stroke:#047857,color:#FFFFFF,stroke-width:4px
+    classDef final fill:#0F172A,stroke:#0F172A,color:#FFFFFF,stroke-width:3px
+
+    class A,M source
+    class B,E,I,J,N,S intelligent
+    class C,D,F,G,H,X,Z neutral
+    class K,L database
+    class O,P search
+    class Q,T,U,V,W highlight
+    class R reject
+    class Y result
+    class AA final
+```
+
+### 1. Prepare the profiles
+
+The [validation script](precompute/01_parse_and_validate.py) checks required fields and flags suspicious records, such as impossible employment dates. The [feature script](precompute/02_feature_engineering.py) then calculates career and activity scores and records whether a profile meets the role’s eligibility rules. Recording these decisions alongside the profile lets the ranker apply them after retrieval.
+
+The [summary builder](precompute/03_build_narratives.py) turns each profile into text that describes the candidate’s skills and work history. Two paths branch from those summaries.
+
+- **Search index.** `BAAI/bge-base-en-v1.5` encodes each summary as a normalized 768-dimensional vector. FAISS stores the vectors in an HNSW graph for approximate nearest-neighbor search. A NumPy array maps each position in the graph back to a candidate ID.
+- **Candidate details.** A Parquet table stores the candidate IDs, scores, eligibility flags and facts used to write explanations. The ID links a search result to the right row.
+
+### 2. Search and filter
+
+[rank.py](rank.py) combines the Redrob role requirements with the first 1,000 characters of the supplied job description. It encodes that query on CPU with the same model used for the profiles. Changing `--jd` alone leaves the Redrob-specific preferences in place.
+
+FAISS returns positions and distances. The ranker looks up the corresponding IDs, joins them to the Parquet table and drops unmatched entries. It then removes invalid profiles, suspected fabricated records and candidates who fail the role-specific checks.
+
+The [Streamlit app](sandbox/app.py) uses a shorter query excerpt and requests up to 300 neighbors in full mode. The CLI requests up to 3,000. Their shortlists can differ even with the same job description.
+
+### 3. Score eligible candidates
+
+| Signal | Weight | What the code uses |
+| --- | ---: | --- |
+| Relevance | 45% | Raw distance returned by FAISS |
+| Experience | 35% | Career score divided by 100, based on work history and relevant skills |
+| Behaviour | 20% | Activity score divided by 100, including recency and responsiveness |
+
+The ranker adjusts the weighted sum for location, notice period, availability and other profile signals. It limits the result to 0–1 and sorts from highest to lowest. The CLI breaks ties using career score, then behavioural score.
+
+> **Scoring caveat.** Both bundled indexes return squared L2 distances. Smaller values mean closer matches, but the current formula adds the distance with a positive weight. That can reward a more distant profile within the retrieved pool. Treat the ordering as experimental. The score does not represent a hiring probability.
+
+### 4. Explain and export
+
+The CLI keeps up to 100 profiles. Templates use facts from each profile to explain the match, so the explanation step needs no hosted language model. Each CSV row contains `candidate_id`, `rank`, `score` and `reasoning`.
+
+These counts come from running the CLI with the bundled job description and indexes.
 
 | Stage | Sample | Full |
 | --- | ---: | ---: |
@@ -19,57 +124,100 @@ These counts come from running [the CLI](rank.py) with the supplied job descript
 | After role-specific filters | 24 | 1,392 |
 | Rows exported | **24** | **100** |
 
-The full run passed the CSV checks for rank order, unique candidate IDs and score bounds. These counts describe one run. Measuring relevance would require independently judged matches.
+The full run passed the checks for unique IDs, ranks, score order and score bounds. The validator runs only when there are exactly 100 rows. Assessing ranking quality would require independently judged matches.
 
-## How the ranking works
+## Installation and setup
 
-1. **Index once.** The [precompute scripts](precompute) validate profiles, derive career and activity signals, and turn each profile into a short narrative. BGE encodes the narratives into 768-dimensional vectors. FAISS stores them in an HNSW index.
-2. **Retrieve for each search.** The CLI encodes the job description on CPU using `BAAI/bge-base-en-v1.5`. It requests up to 3,000 neighbors and joins their IDs to the Parquet metadata.
-3. **Filter and score.** The ranker removes invalid, anomalous and disqualified profiles. It combines three signals, adjusts for factors such as notice period and recent activity, then clips the score to the range 0–1.
-4. **Explain and export.** [Rule-based templates](rank.py) turn profile fields into short explanations. Each row contains `candidate_id`, `rank`, `score` and `reasoning`.
+Use **Python 3.11**, **Git** and **Git LFS**. The repository includes the prebuilt indexes and metadata, so you can run both searches without the original 100,000 raw profiles. The first uncached search downloads the BGE model from Hugging Face.
 
-| Base weight | Input | Source |
-| ---: | --- | --- |
-| 45% | Raw FAISS search value | [Embedding and indexing](precompute/04_embed_and_index.py) |
-| 35% | Career score divided by 100 | [Experience and skills](precompute/02_feature_engineering.py) |
-| 20% | Behavioral score divided by 100 | [Activity and availability](precompute/02_feature_engineering.py) |
-
-> **Scoring caveat.** Both bundled indexes return squared L2 distances. Smaller values mean closer matches, but the CLI and Streamlit app currently add this value with a positive weight. Within the retrieved pool, that can reward a more distant profile. Treat the ordering as experimental. The score is not a probability of success.
-
-The query and filters are tailored to the Redrob brief. Changing the job text alone leaves the original role preferences in place. The demo also searches a smaller pool than the CLI in full mode (300 neighbors versus 3,000), so their shortlists can differ.
-
-## Run locally
-
-Use **Python 3.11** and **Git LFS**. The repository includes prebuilt indexes, ID maps and metadata. The first uncached search downloads the BGE model from Hugging Face.
+### 1. Clone the repository and fetch the indexes
 
 ```sh
 git clone https://github.com/Gauravsharma2711/smart-candidate-discovery.git
 cd smart-candidate-discovery
 git lfs install --local
 git lfs pull
-python -m venv venv
+git lfs ls-files
 ```
 
-Activate the environment with `source venv/bin/activate` on macOS or Linux, or `.\venv\Scripts\Activate.ps1` in PowerShell. Then install the [dependencies](requirements.txt) with the transformer versions used for the runs above.
+Check that all six files in `artifacts/` have downloaded. Each dataset needs an index, an ID map and a metadata table.
+
+### 2. Create a Python environment
+
+**macOS or Linux**
+
+```sh
+python3.11 -m venv venv
+source venv/bin/activate
+```
+
+**Windows PowerShell**
+
+```powershell
+py -3.11 -m venv venv
+.\venv\Scripts\Activate.ps1
+$env:PYTHONUTF8 = "1"
+```
+
+With the environment active, install the dependencies. The two extra version pins match the runs above.
 
 ```sh
 python -m pip install -r requirements.txt "transformers==4.41.2" "huggingface-hub==0.36.2"
+```
+
+### 3. Run the sample
+
+Run all commands from the repository root.
+
+```sh
 python rank.py --mode test --out sample-results.csv
 ```
 
-For the interactive app, start Streamlit from the repository root.
+The sample starts with 50 profiles. With the supplied inputs, 24 reach the CSV. Compare your file with the [checked-in sample](test_submission.csv).
+
+### 4. Explore the app or run the full search
+
+For an interactive search, launch Streamlit.
 
 ```sh
 python -m streamlit run sandbox/app.py
 ```
 
-For the full index, run the following command.
+Open the local URL printed in your terminal. Choose **Test Sample**, keep the prefilled job description and select **Find Candidates**. Review the explanations or download the results as a CSV.
+
+For the full command-line search, use the 100,000-profile index.
 
 ```sh
 python rank.py --mode full --jd data/job_description.md --out full-results.csv
 ```
 
-Use a fresh `--out` path for each run. Both modes default to `submission.csv`, and the checked-in copy contains 24 sample rows. The 100-row validator runs only when exactly 100 rows are available.
+Choose a fresh `--out` path for each run. Both modes default to `submission.csv`, which currently contains 24 sample rows in the repository.
+
+## File guide
+
+### Entry points and data
+
+| Path | What it does |
+| --- | --- |
+| [rank.py](rank.py) | Loads the index, encodes the job, filters and scores profiles, then validates and writes the CSV. |
+| [sandbox/app.py](sandbox/app.py) | Provides the Streamlit search form, dataset selector, result cards and CSV download. |
+| [requirements.txt](requirements.txt) | Lists the Python dependencies for the search engine, data preparation and web app. |
+| [data/job_description.md](data/job_description.md) | Supplies the role brief for the default CLI query. |
+| [data/sample_candidates.json](data/sample_candidates.json) | Contains the 50 raw profiles used to rebuild the sample. |
+| [data/sample_submission.csv](data/sample_submission.csv) | Shows the expected submission format. |
+| [artifacts/](artifacts) | Holds the `.faiss` search graphs, `.npy` ID maps and `.parquet` metadata tables for both datasets. |
+
+### Preprocessing scripts
+
+Run these only when you want to rebuild the index. Each step reads the preceding output, except steps 4 and 5, which both read the summaries from step 3.
+
+| Script | Output |
+| --- | --- |
+| [01_parse_and_validate.py](precompute/01_parse_and_validate.py) | Validated records with structural and anomaly flags. |
+| [02_feature_engineering.py](precompute/02_feature_engineering.py) | Career and behavioural scores, eligibility checks and adjustment flags. |
+| [03_build_narratives.py](precompute/03_build_narratives.py) | A text summary for each profile, alongside its structured fields. |
+| [04_embed_and_index.py](precompute/04_embed_and_index.py) | The FAISS index and matching candidate ID array. |
+| [05_build_metadata.py](precompute/05_build_metadata.py) | The Parquet table used for filtering, scoring and explanations. |
 
 <details>
 <summary><strong>Rebuild the sample index from raw profiles</strong></summary>
