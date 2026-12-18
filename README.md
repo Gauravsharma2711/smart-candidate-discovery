@@ -17,29 +17,88 @@ The project is structured into two main phases:
 
 ```mermaid
 flowchart TD
-    subgraph Offline Precomputation Pipeline
-        A[(data/candidates.jsonl)] --> B[01_parse_and_validate.py]
-        B -->|validated_candidates.jsonl| C[02_feature_engineering.py]
-        C -->|scored_candidates.jsonl| D[03_build_narratives.py]
-        D -->|narratives_candidates.jsonl| E[04_embed_and_index.py]
-        D -->|narratives_candidates.jsonl| F[05_build_metadata.py]
-        E -->|FAISS HNSW Index| G[(artifacts/candidates.faiss)]
-        E -->|ID Mapping| H[(artifacts/candidate_ids.npy)]
-        F -->|Metadata Table| I[(artifacts/candidates_metadata.parquet)]
-    end
 
-    subgraph Online Ranking Step [rank.py]
-        J[data/job_description.md] --> K[Embed JD Query via CPU]
-        K --> L[FAISS HNSW Search Graph]
-        G --> L
-        H --> L
-        L -->|Retrieve Top 3000| M[Filter & Score Pool]
-        I --> M
-        M -->|Hard Filters & Composite Scoring| N[Select Top 100]
-        N --> O[Generate Template Reasoning]
-        O --> P[Validation Checks]
-        P --> Q[submission.csv]
-    end
+    A[("100,000<br/>Candidate Profiles")]
+
+    A ==> B{{"Data Validation"}}
+
+    B --> C["Check Profile Details"]
+    B --> D["Detect Suspicious Data"]
+
+    C --> E
+    D --> E
+
+    E(["Understand Each Candidate"])
+
+    E --> F[/"Skills & Experience"/]
+    E --> G[/"Activity & Availability"/]
+    E --> H[/"Eligibility"/]
+
+    F --> I
+    G --> I
+    H --> I
+
+    I(["Build Candidate Summaries"])
+
+    I ==> J{{"AI Embedding Model"}}
+    I --> K[("Candidate Details<br/>and Scores")]
+
+    J --> L[("Vector Database<br/>FAISS")]
+
+    M[/"Job Description"/]
+    M --> N{{"Understand Job Requirements"}}
+
+    L ==> O
+    N ==> O
+
+    O(("Semantic<br/>Search"))
+
+    O ==> P(["3,000 Potential Matches"])
+
+    P --> Q{"Eligible?"}
+    K --> Q
+
+    Q -->|"No"| R(["Excluded"])
+    Q ==>|"Yes"| S{{"Smart Ranking"}}
+
+    S --> T(("45%<br/>Relevance"))
+    S --> U(("35%<br/>Experience"))
+    S --> V(("20%<br/>Behaviour"))
+
+    T --> W
+    U --> W
+    V --> W
+
+    W(["Calculate Final Score"])
+
+    W --> X[/"Adjust for Location,<br/>Availability & Notice Period"/]
+
+    X ==> Y(("TOP<br/>100"))
+
+    Y --> Z["Explain Each Match"]
+
+    Z ==> AA[("Final Shortlist<br/>Rank · Score · Reason")]
+
+    classDef source fill:#DBEAFE,stroke:#2563EB,color:#172554,stroke-width:3px
+    classDef intelligent fill:#EDE9FE,stroke:#7C3AED,color:#4C1D95,stroke-width:2px
+    classDef neutral fill:#F8FAFC,stroke:#94A3B8,color:#334155,stroke-width:1.5px
+    classDef database fill:#CCFBF1,stroke:#0D9488,color:#134E4A,stroke-width:2px
+    classDef search fill:#2563EB,stroke:#1E40AF,color:#FFFFFF,stroke-width:3px
+    classDef highlight fill:#FEF3C7,stroke:#F59E0B,color:#78350F,stroke-width:2px
+    classDef reject fill:#FEE2E2,stroke:#EF4444,color:#991B1B,stroke-width:2px
+    classDef result fill:#059669,stroke:#047857,color:#FFFFFF,stroke-width:4px
+    classDef final fill:#0F172A,stroke:#0F172A,color:#FFFFFF,stroke-width:3px
+
+    class A,M source
+    class B,E,I,J,N,S intelligent
+    class C,D,F,G,H,X,Z neutral
+    class K,L database
+    class O,P search
+    class Q,T,U,V,W highlight
+    class R reject
+    class Y result
+    class AA final
+
 ```
 
 ---
