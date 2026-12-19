@@ -1,49 +1,10 @@
-"""
-app.py — The Smart Candidate Discovery
-========================================
-This is the recruiter-facing demo that satisfies the hackathon's
-mandatory "sandbox / demo link" requirement (Section 10.5 of the spec).
+"""Streamlit interface for Smart Candidate Discovery.
 
-WHAT THIS IS FOR:
-    A working hosted environment where organizers (and you) can verify
-    your ranking system runs reproducibly — either on the fast
-    50-candidate sample, or on the full 100,000-candidate dataset,
-    selectable right from the sidebar.
-
-    This is NOT a separate scoring step — rank.py remains the official
-    pipeline run on the full dataset in a sandboxed Docker container at
-    Stage 3. This file just wraps the identical scoring/reasoning logic
-    in an interactive UI for both quick checks and real searches.
-
-HOW IT WORKS:
-    It reuses the exact same scoring formula and reasoning generation
-    as rank.py — just wrapped in an interactive web UI instead of
-    writing a CSV file. This guarantees the demo behaves identically
-    to your real ranking pipeline, in either mode.
-
-HOW TO RUN LOCALLY:
-    streamlit run app.py
-
-HOW TO DEPLOY TO HUGGINGFACE SPACES:
-    1. Create a new Space (type: Streamlit) on huggingface.co
-    2. Upload this file, plus whichever artifact set(s) you want available:
-         Test sample:
-           artifacts/sample_candidates.faiss
-           artifacts/sample_candidate_ids.npy
-           artifacts/sample_metadata.parquet
-         Full dataset:
-           artifacts/candidates.faiss
-           artifacts/candidate_ids.npy
-           artifacts/metadata.parquet
-         requirements.txt
-    3. HuggingFace installs requirements.txt and launches automatically
-    4. Copy the public URL — that's your sandbox link for submission
-
-    Note: if only one artifact set is uploaded, the other mode in the
-    sidebar will show a friendly error explaining which files are missing
-    instead of crashing — pick whichever mode(s) you have artifacts for.
+Run from the repository root with python -m streamlit run sandbox/app.py.
+The CLI in rank.py has its own query and retrieval depth.
 """
 
+from html import escape
 import json
 import os
 import time
@@ -57,8 +18,7 @@ import streamlit as st
 # ─────────────────────────────────────────────
 
 st.set_page_config(
-    page_title="The Smart Candidate Discovery",
-    page_icon="🧠",
+    page_title="Smart Candidate Discovery",
     layout="wide",
 )
 
@@ -96,7 +56,7 @@ ARTIFACTS_DIR = "artifacts"
 # "full"  -> the full 100,000-candidate dataset (real results)
 ARTIFACT_PATHS = {
     "test": {
-        "label": "🧪 Test Sample (50 candidates)",
+        "label": "Test sample · 50 profiles",
         "faiss": os.path.join(ARTIFACTS_DIR, "sample_candidates.faiss"),
         "ids":   os.path.join(ARTIFACTS_DIR, "sample_candidate_ids.npy"),
         "meta":  os.path.join(ARTIFACTS_DIR, "sample_metadata.parquet"),
@@ -105,7 +65,7 @@ ARTIFACT_PATHS = {
         "max_top_n": 50,
     },
     "full": {
-        "label": "🚀 Full Dataset (100,000 candidates)",
+        "label": "Full dataset · 100,000 profiles",
         "faiss": os.path.join(ARTIFACTS_DIR, "candidates.faiss"),
         "ids":   os.path.join(ARTIFACTS_DIR, "candidate_ids.npy"),
         "meta":  os.path.join(ARTIFACTS_DIR, "candidates_metadata.parquet"),
@@ -362,7 +322,7 @@ def run_search(jd_text, index, candidate_ids, df, id_to_row, mode, top_n=20):
     Embeds the JD, searches the FAISS index, scores every result, and
     returns a ranked DataFrame.
 
-    This mirrors Stages 2-5 of rank.py exactly. `mode` controls how
+    The dataset mode controls how
     deep the FAISS search goes — the full 100K index needs to pull a
     bigger candidate pool than the 50-candidate sample before scoring
     and filtering down to top_n.
@@ -420,189 +380,262 @@ def run_search(jd_text, index, candidate_ids, df, id_to_row, mode, top_n=20):
 # STREAMLIT UI
 # ─────────────────────────────────────────────
 
-def main():
+# Presentation only. Streamlit's native widgets keep their keyboard and mobile behavior.
+STYLES = """
+<style>
+.main .block-container, [data-testid="stMainBlockContainer"] {
+    max-width: 1100px; padding: 4.5rem 2rem 3rem;
+}
+[data-testid="stAppViewContainer"] {
+    background-image: linear-gradient(135deg, #649a8a0b, #649a8a04);
+}
+.scd-hero {
+    position: relative; isolation: isolate; overflow: hidden;
+    background: #103747; color: #fafffd; border-radius: 18px;
+    padding: 31px 34px 32px; margin-bottom: 16px;
+}
+.scd-hero h1 {
+    color: inherit; font: inherit; font-size: clamp(1.7rem, 3.5vw, 2.65rem);
+    font-weight: 700; letter-spacing: -.045em; line-height: 1.14;
+    padding: 0; margin: 14px 0 8px;
+}
+.scd-brand {
+    display: flex; align-items: center; gap: 10px; color: #a2edda;
+    font-size: .73rem; letter-spacing: .15em; font-weight: 700;
+}
+.scd-mark {
+    width: 5px; height: 10px; margin: 5px 14px 0 0;
+    background: #87dfc7; box-shadow: 7px -3px #ff9c79, 14px -6px #ffd389;
+}
+.scd-intro {font-size: .98rem; line-height: 1.5; color: #d2e5e9;}
+.scd-hero svg {position: absolute; right: 1%; top: 0; height: 100%; width: 33%; z-index: -1;}
+[data-testid="stVerticalBlockBorderWrapper"]:has(.stTextArea):has(.stRadio):not(:has(.scd-hero)) {
+    border-radius: 16px; padding: 1.35rem 1.55rem;
+}
+[data-testid="stTextArea"] label p, [data-testid="stRadio"] > label p,
+[data-testid="stSlider"] label p {font-size: 1rem; font-weight: 600;}
+[data-testid="stTextArea"] textarea {
+    font: inherit; font-size: .92rem; line-height: 1.39; padding: 10px 16px;
+}
+[data-testid="stTextArea"] [data-baseweb="textarea"] {border-radius: 10px;}
+[data-testid="stTextArea"] [data-baseweb="textarea"]:focus-within {border-color: #15937b;}
+.stButton button, .stDownloadButton button {
+    border-radius: 9px; min-height: 42px; font-weight: 600;
+}
+.stButton button[kind="primary"] {
+    background: #096957; border-color: #096957; color: white;
+}
+.stButton button[kind="primary"]:hover {background: #075447; border-color: #075447;}
+.stButton button[kind="secondary"]:hover, .stDownloadButton button:hover {
+    border-color: #259c83; color: inherit; background: #259c8312;
+}
+.stButton button:focus-visible, .stDownloadButton button:focus-visible {
+    outline: 3px solid #43b19d; outline-offset: 3px;
+}
+[data-testid="stDecoration"] {background: #197869;}
+[data-baseweb="radio"]:has(input:checked) > div:first-child,
+[data-testid="stSlider"] [role="slider"] {background: #178574;}
+[data-baseweb="slider"] > div:first-child > div:has([role="slider"]) {background: #889c9c55;}
+[data-testid="stSlider"] [data-testid="stThumbValue"] {color: inherit; font-weight: 600;}
+[data-testid="stSlider"] [role="slider"]:focus-visible {outline: 3px solid #73caba;}
+.scd-id {font-size: .87rem; opacity: .78; line-height: 1.55;}
+.scd-card {
+    border: 1px solid #85979155; padding: 20px 22px;
+    border-radius: 13px; font-size: .96rem; line-height: 1.55; overflow-wrap: anywhere;
+}
+.scd-heading {display: flex; align-items: flex-start; gap: 14px; flex-wrap: wrap;}
+.scd-rank {
+    background: #d8f4e9; color: #095844; padding: 5px 9px;
+    border-radius: 7px; font-size: .88rem; font-weight: 700; font-variant-numeric: tabular-nums;
+}
+.scd-role {flex: 1 1 200px;}
+.scd-role strong {font-size: 1.08rem; line-height: 1.3;}
+.scd-score {font-size: .85rem; font-variant-numeric: tabular-nums;}
+.scd-score b {font-size: 1.15rem; margin-left: 6px;}
+.scd-facts {display: flex; flex-wrap: wrap; gap: 2px 18px; margin-top: 14px; font-size: .91rem; font-weight: 600;}
+.scd-reason {margin-top: 6px; opacity: .9;}
+@media (max-width: 960px) {
+    .scd-hero svg {width: 29%;}
+    .scd-hero {padding: 26px;}
+    .scd-intro {max-width: 70%;}
+}
+@media (max-width: 800px) {
+    .scd-hero svg {display: none;}
+    .scd-intro {max-width: none;}
+    .main .block-container, [data-testid="stMainBlockContainer"] {padding: 4rem 1rem 2rem;}
+    [data-testid="stVerticalBlockBorderWrapper"]:has(.stTextArea):has(.stRadio):not(:has(.scd-hero)) {padding: 1rem;}
+    .scd-hero, .scd-card {padding: 18px;}
+    .scd-hero h1 {font-size: 1.55rem; margin: 9px 0 6px;}
+    .scd-intro {font-size: .9rem;}
+    [data-testid="stTextArea"] textarea {max-height: 152px; font-size: 1rem; line-height: 1.45;}
+    .scd-heading {gap: 9px;}
+    .scd-role {flex-basis: 65%;}
+}
+</style>
+"""
 
-    # ── Light visual polish (kept minimal & safe — no layout-breaking CSS) ──
-    st.markdown(
-        """
-        <style>
-        .block-container { padding-top: 2rem; }
-        div[data-testid="stMetricValue"] { font-size: 1.4rem; }
-        .candidate-rank-badge {
-            display: inline-block; padding: 0.15rem 0.6rem; border-radius: 999px;
-            background: #EEF2FF; color: #4338CA; font-weight: 600; font-size: 0.85rem;
-        }
-        </style>
-        """,
-        unsafe_allow_html=True,
+HEADER = """
+<div class="scd-hero">
+<div class="scd-brand"><span class="scd-mark"></span>REDROB AI HACKATHON</div>
+<h1>Smart Candidate Discovery</h1>
+<div class="scd-intro">Search by job description, review ranked profiles and export a shortlist.</div>
+<svg viewBox="0 0 340 180" aria-hidden="true" fill="none">
+<defs><pattern id="scd-dots" width="17" height="17" patternUnits="userSpaceOnUse">
+<circle cx="6" cy="6" r="1.3" fill="#36606c"/></pattern></defs>
+<path fill="url(#scd-dots)" d="M0 0h340v180H0z"/>
+<g stroke="#5e9a9d" stroke-width="1.3">
+<path d="M24 54C91 54 68 91 143 91S210 36 250 36"/>
+<path d="M56 136C99 136 82 91 143 91H250"/>
+<path d="M104 17C104 70 143 57 143 91S197 146 250 146"/>
+</g>
+<circle cx="24" cy="54" r="5" fill="#ff9978"/>
+<circle cx="56" cy="136" r="5" fill="#92e4cd"/>
+<circle cx="104" cy="17" r="5" fill="#ffd080"/>
+<circle cx="143" cy="91" r="45" stroke="#498089" stroke-dasharray="3 4"/>
+<circle cx="143" cy="91" r="34" fill="#164955" stroke="#94e5ce" stroke-width="2"/>
+<circle cx="143" cy="83" r="10" fill="#aceedb"/>
+<path d="M125 107q18-25 36 0a24 24 0 0 1-36 0" fill="#aceedb"/>
+<g fill="#194554" stroke="#487887">
+<rect x="238" y="18" width="86" height="36" rx="8"/>
+<rect x="238" y="73" width="86" height="36" rx="8"/>
+<rect x="238" y="128" width="86" height="36" rx="8"/>
+</g>
+<circle cx="255" cy="36" r="8" fill="#92e4cd"/>
+<circle cx="255" cy="91" r="8" fill="#ffd080"/>
+<circle cx="255" cy="146" r="8" fill="#ff9978"/>
+<path d="M273 32h40m-40 8h30m-30 47h36m-36 8h24m-24 47h32m-32 8h19" stroke="#add1d3" stroke-width="3" stroke-linecap="round"/>
+</svg>
+</div>
+"""
+
+
+def restore_sample():
+    st.session_state.jd_text = SAMPLE_JD
+
+
+def show_shortlist(ranked, elapsed, mode):
+    """Render the same rows and explanations that go into the download."""
+    export = ranked[["candidate_id", "rank", "composite_score"]].rename(
+        columns={"composite_score": "score"}
     )
+    export["reasoning"] = [
+        build_reasoning(row, int(row["rank"])) for _, row in ranked.iterrows()
+    ]
 
-    # ── Session state defaults ──
-    if "jd_text" not in st.session_state:
-        st.session_state.jd_text = SAMPLE_JD
-    if "mode" not in st.session_state:
-        st.session_state.mode = "test"
-
-    # ── Sidebar: dataset mode + search controls ──
-    with st.sidebar:
-        st.header("⚙️ Search Settings")
-
-        mode_label_to_key = {v["label"]: k for k, v in ARTIFACT_PATHS.items()}
-        chosen_label = st.radio(
-            "Dataset",
-            options=[ARTIFACT_PATHS["test"]["label"], ARTIFACT_PATHS["full"]["label"]],
-            index=0 if st.session_state.mode == "test" else 1,
-            help="Test mode is instant and great for quick checks. "
-                 "Full mode searches the real 100,000-candidate dataset.",
-        )
-        st.session_state.mode = mode_label_to_key[chosen_label]
-        mode = st.session_state.mode
-        mode_cfg = ARTIFACT_PATHS[mode]
-
-        top_n = st.slider(
-            "Candidates to show",
-            min_value=5,
-            max_value=mode_cfg["max_top_n"],
-            value=mode_cfg["default_top_n"],
-            step=5,
-        )
-
-        st.divider()
-        if st.button("↩️ Restore sample job description", use_container_width=True):
-            st.session_state.jd_text = SAMPLE_JD
-            st.rerun()
-
-        st.caption(
-            "Accidentally cleared the job description? Use the button above "
-            "to bring back the built-in sample JD."
-        )
-
-        if mode == "full":
-            st.warning(
-                "Full mode searches all 100,000 candidates and can take "
-                "noticeably longer than the test sample on first run.",
-                icon="⏳",
-            )
-
-    # ── Header ──
-    st.title("🧠 The Smart Candidate Discovery")
-    st.caption(
-        "Intelligent candidate search & ranking, powered by semantic search, "
-        "career-fit scoring, and availability signals."
-    )
-
-    # ── Load artifacts for the selected mode ──
-    loaded = load_index_and_metadata(mode)
-    if loaded[0] is None:
-        paths = ARTIFACT_PATHS[mode]
-        st.error(
-            f"❌ Artifacts for **{paths['label']}** were not found. Make sure "
-            "these files exist:\n\n"
-            f"- `{paths['faiss']}`\n- `{paths['ids']}`\n- `{paths['meta']}`\n\n"
-            f"Run the precompute pipeline in `--mode {mode}` first."
-        )
-        return
-
-    index, candidate_ids, df, id_to_row = loaded
-
-    info_col1, info_col2 = st.columns([3, 2])
-    with info_col1:
-        st.success(f"✅ Loaded {len(df):,} candidates · {mode_cfg['label']}", icon="✅")
-    with info_col2:
-        st.caption(f"Search depth: top {min(mode_cfg['search_k'], index.ntotal)} candidates retrieved per query")
-
-    # ── Input section ──
-    st.subheader("📋 Job Description")
-
-    jd_text = st.text_area(
-        "Paste a job description, or use the pre-filled sample:",
-        key="jd_text",
-        height=180,
-    )
-
-    col1, col2 = st.columns([1, 4])
-    with col1:
-        run_button = st.button("🔍 Find Candidates", type="primary", use_container_width=True)
-    with col2:
-        st.caption(f"Will return the top {top_n} ranked candidates from {mode_cfg['label'].split('(')[0].strip()}.")
-
-    # ── Run search ──
-    if run_button:
-        if not jd_text.strip():
-            st.warning("Please enter a job description first — or restore the sample JD from the sidebar.")
-            return
-
-        with st.spinner("Embedding JD, searching candidates, scoring, generating reasoning..."):
-            start = time.time()
-            ranked = run_search(jd_text, index, candidate_ids, df, id_to_row, mode, top_n=top_n)
-            elapsed = time.time() - start
-
-        if len(ranked) == 0:
-            st.warning(
-                "No rankable candidates found after filtering honeypots and "
-                "disqualified profiles. Try a broader JD, switch dataset, or "
-                "increase the candidate count."
-            )
-            return
-
-        st.success(f"✅ Ranked {len(ranked)} candidates in {elapsed:.2f} seconds")
-
-        st.subheader(f"🏆 Top {len(ranked)} Candidates")
-
-        # ── Render each candidate as a card ──
-        for _, row in ranked.iterrows():
-            rank      = int(row["rank"])
-            score     = float(row["composite_score"])
-            title     = row.get("current_title", "Unknown")
-            company   = row.get("current_company", "")
-            location  = row.get("location", "")
-            yoe       = row.get("yoe", 0)
-            notice    = int(row.get("notice_period_days", 0))
-            reasoning = build_reasoning(row, rank)
-
-            with st.container(border=True):
-                c1, c2 = st.columns([5, 1])
-
-                with c1:
-                    st.markdown(
-                        f"<span class='candidate-rank-badge'>#{rank}</span> "
-                        f"**{title}** at {company}",
-                        unsafe_allow_html=True,
-                    )
-                    st.caption(
-                        f"📍 {location} · 💼 {yoe:.0f} yrs experience · "
-                        f"⏱️ {notice}-day notice"
-                    )
-                    st.write(reasoning)
-
-                with c2:
-                    st.metric("Match", f"{score:.0%}")
-
-        # ── Download as CSV ──
-        st.divider()
-        csv_data = ranked[["candidate_id", "rank", "composite_score"]].rename(
-            columns={"composite_score": "score"}
-        )
-        csv_data["reasoning"] = [
-            build_reasoning(row, int(row["rank"])) for _, row in ranked.iterrows()
-        ]
-
+    heading, download = st.columns([3, 1])
+    with heading:
+        st.subheader("Shortlist")
+        st.caption(f"{len(ranked)} candidates · {elapsed:.2f} seconds · Scores are for comparison only.")
+    with download:
         st.download_button(
-            "⬇️ Download results as CSV",
-            data=csv_data.to_csv(index=False),
+            "Download CSV",
+            data=export.to_csv(index=False),
             file_name=f"smart_candidate_discovery_results_{mode}.csv",
             mime="text/csv",
+            use_container_width=True,
         )
 
-    else:
-        st.caption("👆 Click **Find Candidates** to run the ranking pipeline.")
+    for (_, row), reason in zip(ranked.iterrows(), export["reasoning"]):
+        role = escape(str(row.get("current_title") or "Untitled role"))
+        identity = " · ".join(
+            str(value) for value in (row.get("current_company"), row["candidate_id"]) if value
+        )
+        facts = "".join(f"<span>{escape(fact)}</span>" for fact in filter(None, [
+            str(row.get("location") or ""),
+            f"{row.get('yoe', 0):g} years of experience",
+            f"{int(row.get('notice_period_days', 0))}-day notice",
+        ]))
+        st.html(
+            f'<article class="scd-card"><div class="scd-heading">'
+            f'<span class="scd-rank">#{int(row["rank"])}</span>'
+            f'<div class="scd-role"><strong>{role}</strong>'
+            f'<div class="scd-id">{escape(identity)}</div></div>'
+            f'<div class="scd-score">Score <b>{row["composite_score"]:.3f}</b></div>'
+            f'</div><div class="scd-facts">{facts}</div>'
+            f'<div class="scd-reason">{escape(reason)}</div></article>'
+        )
 
-    # ── Footer ──
-    st.divider()
-    st.caption(
-        "The Smart Candidate Discovery · Redrob Hackathon — Intelligent "
-        "Candidate Discovery & Ranking Challenge · Full ranking logic in `rank.py`"
-    )
+
+def main():
+    st.markdown(STYLES, unsafe_allow_html=True)
+    st.markdown(HEADER, unsafe_allow_html=True)
+    st.session_state.setdefault("jd_text", SAMPLE_JD)
+
+    with st.container(border=True):
+        editor, settings = st.columns([2.1, 1], gap="medium")
+        with editor:
+
+            jd_text = st.text_area(
+                "Job description", key="jd_text", height=210,
+                placeholder="Enter the role, required skills and experience…",
+            )
+            st.button("Restore sample", on_click=restore_sample)
+
+        with settings:
+            mode = st.radio(
+                "Dataset", options=["test", "full"], key="mode",
+                format_func=lambda key: ARTIFACT_PATHS[key]["label"],
+            )
+            cfg = ARTIFACT_PATHS[mode]
+            top_n = st.slider(
+                "Candidates to show", min_value=5, max_value=cfg["max_top_n"],
+                value=cfg["default_top_n"], step=5, key=f"limit_{mode}",
+            )
+            st.caption(
+                f"Up to {cfg['search_k']} profiles are checked for eligibility after retrieval."
+            )
+            run_button = st.button("Find candidates", type="primary", use_container_width=True)
+
+    # Store only this session's shortlist. A download reruns the script, but
+    # edits to any search input must invalidate both the list and its CSV.
+    query = (mode, top_n, jd_text)
+    previous = st.session_state.get("shortlist")
+    if run_button or (previous is not None and previous[0] != query):
+        st.session_state.pop("shortlist", None)
+
+    if run_button:
+        if not jd_text.strip():
+            st.warning("Enter a job description or restore the sample before searching.")
+            return
+
+        with st.spinner("Searching profiles and checking eligibility…"):
+            start = time.perf_counter()
+            try:
+                index, candidate_ids, df, id_to_row = load_index_and_metadata(mode)
+            except (OSError, RuntimeError, ValueError):
+                st.error("Could not read the dataset. Check that Git LFS downloaded all three files.")
+                return
+            if index is None:
+                st.error(
+                    "This dataset is unavailable. Switch datasets or restore the following files "
+                    f"with Git LFS.\n\n- `{cfg['faiss']}`\n- `{cfg['ids']}`\n- `{cfg['meta']}`"
+                )
+                return
+            try:
+                ranked = run_search(jd_text, index, candidate_ids, df, id_to_row, mode, top_n=top_n)
+            except (OSError, RuntimeError):
+                st.error("Search is unavailable. Check the model download and try again.")
+                return
+            if ranked.empty:
+                st.info("No eligible profiles found. Try a broader description or a different dataset.")
+                return
+            st.session_state.shortlist = (query, ranked.copy(), time.perf_counter() - start)
+
+    if "shortlist" in st.session_state:
+        _, ranked, elapsed = st.session_state.shortlist
+        show_shortlist(ranked, elapsed, mode)
+
+    with st.expander("How ranking works"):
+        st.write(
+            "The search combines the Senior AI Engineer brief with the first 800 characters "
+            "of your description. It retrieves nearby profiles, checks eligibility and "
+            "weighs the search value (45%), experience (35%) and activity (20%). "
+            "Location, availability and notice period also affect the score."
+        )
+        st.caption(
+            "The current formula gives higher scores to larger search distances. "
+            "Review the evidence for each profile before using the ranking."
+        )
 
 
 if __name__ == "__main__":
