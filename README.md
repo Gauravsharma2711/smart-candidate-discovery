@@ -4,7 +4,7 @@
 
 Search 100,000 profiles for Redrob’s [Senior AI Engineer role](data/job_description.md) and export a shortlist with a score and an explanation for each match.
 
-[Open the demo](https://smart-candidate-discovery.streamlit.app/) · [Architecture](#architecture) · [Installation and setup](#installation-and-setup) · [File guide](#file-guide) · [Sample output](test_submission.csv)
+[Open the demo](https://smart-candidatediscovery.streamlit.app/) · [Architecture](#architecture) · [Installation and setup](#installation-and-setup) · [File guide](#file-guide) · [Sample output](test_submission.csv)
 
 ## Architecture
 
